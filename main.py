@@ -19,7 +19,8 @@ import database
 from ButtonControl import ButtonControl
 from CameraPinger import CameraPinger
 from sony_visca.visca_ip_camera import ViscaIPCamera
-from sony_visca.visca_commands import Command, Inquiry, Lookups
+from sony_visca.visca_commands import Lookups
+from panasonic_ptz.panasonic_camera import PanasonicSerialCamera
 from SerialControl import SerialControl
 
 
@@ -74,8 +75,8 @@ class MainScreen(QMainWindow):
         self.ButtonControl.connectUIButtons()
         self.uiUpdateTrigger.connect(self.UISignalReceiver)
         def presetRecallShortcut(presetNum):
-            self.popup("Recalling Preset "+str(presetNum))
-            self.doCameraCommand(Command.MemoryRecall(presetNum))
+            self.popup("Recalling Preset " + str(presetNum))
+            self._cam("recall_preset", presetNum)
         self.ButtonControl.connectShortcutFunctions({
             "0": lambda: presetRecallShortcut(0),
             "1": lambda: presetRecallShortcut(1),
@@ -132,7 +133,8 @@ class MainScreen(QMainWindow):
         self.serial.uiSignal.connect(self.UISignalReceiver)
         self.serial.buttonPressSignal.connect(self.ButtonControl.decodeButton)
         self.serial.buttonReleaseSignal.connect(self.ButtonControl.decodeButtonRelease)
-        self.serial.cameraControl.connect(self.doCameraCommand)
+        self.serial.panTiltSignal.connect(lambda pan, tilt: self._cam("pan_tilt_speed", pan, tilt))
+        self.serial.zoomSignal.connect(lambda speed: self._cam("zoom_speed", speed))
         self.serial.start()
 
         self.pinger = CameraPinger(self.ticker, self.cameras)
@@ -262,18 +264,21 @@ class MainScreen(QMainWindow):
         else:
             log.warning("[PingCallback] Unable to find camera")
 
-    def doCameraCommand(self, command, **kwargs):
-        """Perform a camera action on the active camera handling errors and removing disconnected cameras."""
+    def doCameraCommand(self, command, **_kwargs):
+        """Legacy compatibility shim for VISCA Command objects — prefer _cam()."""
         if not self.selectedCamera:
             log.warning("!! No cam active !!")
             return
         if not self.selectedCamera.is_connected:
             log.warning("Skipping camera command, not connected!")
             return
-        if isinstance(command, Command):
+        if hasattr(self.selectedCamera, "queueCommands"):
             self.selectedCamera.queueCommands(command, override=True)
-        else:
-            self.selectedCamera.queueCommands(Command(command, **kwargs), override=True)
+
+    def _cam(self, method, *args, **kwargs):
+        """Call a semantic method on the active camera if connected."""
+        if self.selectedCamera and self.selectedCamera.is_connected:
+            getattr(self.selectedCamera, method)(*args, **kwargs)
 
     def getManualCamerasFromdb(self):
         """Get camera objects from DB data"""
@@ -284,7 +289,10 @@ class MainScreen(QMainWindow):
             if row["display_name"] and row["display_name"]!="":
                 display_name = row["display_name"]
             if row["type"] == "sony":
-                extras.append(ViscaIPCamera(display_name if display_name else row["name"], row["ip"], row["mac"])) # TODO: update mac?
+                extras.append(ViscaIPCamera(display_name if display_name else row["name"], row["ip"], row["mac"]))
+            elif row["type"] == "panasonic_serial":
+                port = row["ip"].replace("serial:", "") if row["ip"].startswith("serial:") else row["ip"]
+                extras.append(PanasonicSerialCamera(display_name or row["name"], port=port, mac=row["mac"]))
             else:
                 extras.append(ViscaIPCamera(display_name if display_name else row["name"], row["ip"], row["mac"], port=1259, simple_visca=True))
         log.info("Found %d extra cameras (from db) (includes autocreated with added display names)", len(extras))
@@ -402,8 +410,9 @@ class MainScreen(QMainWindow):
 
     def changeSelectedCamera(self):
         if self.selectedCamera and self.selectedCamera.is_connected:
-            # todo: send all these on a different thread: or with new library and queueing it might be ok
-            self.selectedCamera.queueCommands(Command(Command.PanTiltStop()), Command(Command.ZoomStop), Command(Command.FocusStop), override=True)
+            self.selectedCamera.pan_tilt_speed(0, 0)
+            self.selectedCamera.zoom_speed(0)
+            self.selectedCamera.focus_speed(0)
 
         try:
             currentItem = self.cameraListWidget.currentItem()
@@ -438,16 +447,17 @@ class MainScreen(QMainWindow):
         def confirm(num):
             if num and num.strip() != "":
                 num = int(num)
-                self.popup("Storing Preset "+str(num))
-                self.doCameraCommand(Command(Command.MemorySet(num)))
-        self.ButtonControl.input("","Store Preset:",confirm)
+                self.popup("Storing Preset " + str(num))
+                self._cam("store_preset", num)
+        self.ButtonControl.input("", "Store Preset:", confirm)
+
     def recallPreset(self):
         def confirm(num):
             if num and num.strip() != "":
                 num = int(num)
-                self.popup("Recalling Preset "+str(num))
-                self.doCameraCommand(Command(Command.MemoryRecall(num)))
-        self.ButtonControl.input("","Recall Preset:",confirm)
+                self.popup("Recalling Preset " + str(num))
+                self._cam("recall_preset", num)
+        self.ButtonControl.input("", "Recall Preset:", confirm)
 
     def updatePropertiesUI(self):
         def checkParameter(parameter):
@@ -484,25 +494,15 @@ class MainScreen(QMainWindow):
         except KeyError:
             log.error("KeyError whilst looking up selected camera properties")
 
-    def updateCameraProperties(self, camera=None, full=True, type=""):
+    def updateCameraProperties(self, camera=None, full=True, type=""):  # noqa: full/type kept for callers
         if camera is None:
             if self.selectedCamera is None:
                 return
             camera = self.selectedCamera
-        if type=="block" or full:
-            camera.properties.decodeBlockControl(camera.inquire(Command(Inquiry.BlockControl)))
-        if type=="blockOther" or full:
-            camera.properties.decodeBlockOther(camera.inquire(Command(Inquiry.BlockOther)))
-        if type=="blockEnlargement" or full:
-            camera.properties.decodeBlockEnlargement1(camera.inquire(Command(Inquiry.BlockEnlargement)))
-        if type=="" or full:
-            camera.properties.decodeBlockLens(camera.inquire(Command(Inquiry.BlockLens)))  # TODO: seperate out the camera inquire and check if it actualy responded
-            camera.properties.decodePanTiltPosition(camera.inquire(Command(Inquiry.PanTiltPos)))
-
+        camera.refresh_properties()
         self.updatePropertiesUI()
 
-    def toggleCameraProperty(self, parameter, qwidget, textTrue, textFalse, commandTrue=None, commandFalse=None, toggle=True, default=True):
-        # toggles a parameter on a camera and/or checks what state the paramters is in and udpdates relevent bits
+    def toggleCameraProperty(self, parameter, qwidget, textTrue, textFalse, action=None, toggle=True, default=True):
         if self.selectedCamera is None:
             return default
 
@@ -519,14 +519,12 @@ class MainScreen(QMainWindow):
 
         currentState = checkParameter(parameter)
         if toggle:
-            if commandTrue is None or commandFalse is None:
-                raise SyntaxError("Command missing from toggle parameter call!")
+            if action is None:
+                raise SyntaxError("Action missing from toggle parameter call!")
             currentState = not currentState
-
-            self.doCameraCommand(commandTrue if currentState else commandFalse)
+            action(currentState)
             self.selectedCamera.properties.__dict__[parameter] = currentState
 
-        # update UI elements
         if currentState:
             qwidget.setText(textTrue)
         else:
@@ -585,16 +583,18 @@ class MainScreen(QMainWindow):
         def homeCamera():
             def onConfirm():
                 if self.selectedCamera:
-                    self.selectedCamera.queueCommands(Command(Command.PanTiltHome))
-                    self.selectedCamera.queueCommands(Command(Command.ZoomPos(0)))
+                    self._cam("home")
+                    self._cam("zoom_to_wide")
                     self.popup("Homing camera")
-            self.dialogBox("Home camera - are you sure?",onConfirm)
+            self.dialogBox("Home camera - are you sure?", onConfirm)
 
         def changeIP():
             if not self.selectedCamera:
                 log.info("No camera selected to change IP!")
                 return
-            #todo get old ip
+            if not getattr(self.selectedCamera, "supports_network_config", True):
+                self.popup("Not applicable: serial camera")
+                return
             def setSubnet(newSubnet):
                 if newSubnet==None:
                     self.popup("Canceled",500)
@@ -655,7 +655,7 @@ class MainScreen(QMainWindow):
         def PanTiltReset():
             if not self.selectedCamera:
                 return
-            self.selectedCamera.queueCommands(Command(Command.PanTiltReset, skipCompletion=True))
+            self._cam("pan_tilt_reset")
 
         self.ButtonControl.connectFunctions({
             "TopLeft": lambda: self.discoverCameras(),
@@ -754,12 +754,42 @@ class MainScreen(QMainWindow):
 
         def addCamera():
             def setName(newName):
-                if newName == None or newName == "":
+                if newName is None or newName == "":
                     self.popup("Canceled", 500)
                     return
 
+                if newName.startswith("@"):
+                    # Serial camera: prompt for port instead of IP
+                    cam_name = newName.lstrip("@").strip() or newName
+                    def setPort(port):
+                        if not port:
+                            self.popup("Canceled", 500)
+                            return
+                        cam = PanasonicSerialCamera(cam_name, port=port)
+                        try:
+                            cam.initialise()
+                        except Exception as e:
+                            self.popup(f"Failed to open {port}: {e}")
+                            log.warning("Failed to open serial port %s: %s", port, e)
+                            return
+                        cam_key = str(cam)
+                        camItem = QListWidgetItem(cam_key)
+                        camItem.setData(QtCore.Qt.UserRole, cam)
+                        self.cameraListWidget.addItem(camItem)
+                        self.cameras[cam_key] = cam
+                        try:
+                            database.query(
+                                "INSERT INTO cameras (name, ip, type, mac, autocreated) VALUES (?, ?, ?, ?, 0)",
+                                (cam_name, cam.ip, "panasonic_serial", cam.mac),
+                            )
+                            database.commit()
+                        except sqlite3.IntegrityError:
+                            log.warning("Cannot add manual camera to database due to already-existing entry")
+                    self.ButtonControl.input("COM4", "Serial Port", setPort)
+                    return
+
                 def setIP(newip_):
-                    if newip_ == None:
+                    if newip_ is None:
                         self.popup("Canceled", 500)
                         self.labelCenterMid.setText("Recall Preset")
                         self.ButtonControl.functionPressDict["CenterMid"] = lambda: self.storePreset()
@@ -775,14 +805,14 @@ class MainScreen(QMainWindow):
                             self.popup("Failed to find device on network")
                         else:
                             # todo determine the type of camera
-                            log.debug("Adding new camera: %s[%s,%s]", newName, newip_,mac)
+                            log.debug("Adding new camera: %s[%s,%s]", newName, newip_, mac)
                             cam = ViscaIPCamera(newName, newip_, mac, simple_visca=True if "#" in newName else False)
                             cam.initialise()
                             camItem = QListWidgetItem(str(cam))
                             camItem.setData(QtCore.Qt.UserRole, cam)
                             self.cameraListWidget.addItem(camItem)
                             self.cameras[str(cam)] = cam
-                            log.debug("Adding new camera[%s,%s,%s] to database", newName, newip_,mac)
+                            log.debug("Adding new camera[%s,%s,%s] to database", newName, newip_, mac)
                             try:
                                 database.query(
                                     "INSERT INTO cameras (name, ip, type, mac, autocreated) VALUES (?, ?, ?, ?, 0)",
@@ -804,7 +834,7 @@ class MainScreen(QMainWindow):
                 self.ButtonControl.functionPressDict["CenterMid"] = lambda: self.ButtonControl.typeChar(".")
                 self.ButtonControl.input("", "Camera IP", setIP)
 
-            self.ButtonControl.input("", "Camera Name (# for simpleVisca)", setName)
+            self.ButtonControl.input("", "Camera Name (# simpleVisca, @ serial)", setName)
 
         def removeCamera():
             try:
@@ -878,15 +908,15 @@ class MainScreen(QMainWindow):
             "BottomLeft": lambda: self.changeView(self.networkConfigScreen),
             "CenterLeft": lambda: self.recallPreset(),
             "CenterMid": lambda: self.storePreset(),
-            "CenterRight": lambda: self.doCameraCommand(Command.FocusOnePush),
-            "BottomRight": lambda: self.doCameraCommand(Command.FocusFar),
-            "MidRight": lambda: self.doCameraCommand(Command.FocusNear),
-            "TopRight": lambda: self.toggleCameraProperty("autoFocus", self.labelTopRight, "Auto Focus", "Manual Focus", Command.AutoFocus, Command.ManualFocus),
+            "CenterRight": lambda: self._cam("focus_one_push"),
+            "BottomRight": lambda: self._cam("focus_speed", 7),
+            "MidRight": lambda: self._cam("focus_speed", -7),
+            "TopRight": lambda: self.toggleCameraProperty("autoFocus", self.labelTopRight, "Auto Focus", "Manual Focus", action=lambda state: self._cam("auto_focus", state)),
             "Next": lambda: self.nextCamera(),
             "Prev": lambda: self.nextCamera(-1),
-        },{
-            "BottomRight": lambda: self.doCameraCommand(Command.FocusStop),
-            "MidRight": lambda: self.doCameraCommand(Command.FocusStop),
+        }, {
+            "BottomRight": lambda: self._cam("focus_speed", 0),
+            "MidRight": lambda: self._cam("focus_speed", 0),
         })
 
     def shutterScreen(self):
@@ -907,9 +937,9 @@ class MainScreen(QMainWindow):
             "BottomLeft": lambda: self.changeView(self.networkConfigScreen),
             "CenterLeft": lambda: self.recallPreset(),
             "CenterMid": lambda: self.storePreset(),
-            "BottomRight": lambda: self.doCameraCommand(Command.ShutterDown),
-            "MidRight": lambda: self.doCameraCommand(Command.ShutterUp),
-            "TopRight": lambda: self.doCameraCommand(Command.ShutterReset),
+            "BottomRight": lambda: self._cam("shutter_step", -1),
+            "MidRight": lambda: self._cam("shutter_step", 1),
+            "TopRight": lambda: self._cam("shutter_step", 0),
             "Next": lambda: self.nextCamera(),
             "Prev": lambda: self.nextCamera(-1),
         })
@@ -932,9 +962,9 @@ class MainScreen(QMainWindow):
             "BottomLeft": lambda: self.changeView(self.networkConfigScreen),
             "CenterLeft": lambda: self.recallPreset(),
             "CenterMid": lambda: self.storePreset(),
-            "BottomRight": lambda: self.doCameraCommand(Command.IrisDown),
-            "MidRight": lambda: self.doCameraCommand(Command.IrisUp),
-            "TopRight": lambda: self.doCameraCommand(Command.IrisReset),
+            "BottomRight": lambda: self._cam("iris_step", -1),
+            "MidRight": lambda: self._cam("iris_step", 1),
+            "TopRight": lambda: self._cam("iris_step", 0),
             "Next": lambda: self.nextCamera(),
             "Prev": lambda: self.nextCamera(-1),
         })
@@ -957,9 +987,9 @@ class MainScreen(QMainWindow):
             "BottomLeft": lambda: self.changeView(self.networkConfigScreen),
             "CenterLeft": lambda: self.recallPreset(),
             "CenterMid": lambda: self.storePreset(),
-            "BottomRight": lambda: self.doCameraCommand(Command.ApertureDown),
-            "MidRight": lambda: self.doCameraCommand(Command.ApertureUp),
-            "TopRight": lambda: self.doCameraCommand(Command.ApertureReset),
+            "BottomRight": lambda: self._cam("aperture_step", -1),
+            "MidRight": lambda: self._cam("aperture_step", 1),
+            "TopRight": lambda: self._cam("aperture_step", 0),
             "Next": lambda: self.nextCamera(),
             "Prev": lambda: self.nextCamera(-1),
         })
@@ -984,10 +1014,10 @@ class MainScreen(QMainWindow):
             "BottomLeft": lambda: self.changeView(self.networkConfigScreen),
             "CenterLeft": lambda: self.recallPreset(),
             "CenterMid": lambda: self.storePreset(),
-            "CenterRight": lambda: self.doCameraCommand(Command.ExposureCompReset),
-            "BottomRight": lambda: self.doCameraCommand(Command.ExposureCompDown),
-            "MidRight": lambda: self.doCameraCommand(Command.ExposureCompUp),
-            "TopRight": lambda: self.toggleCameraProperty("exposureCompOn", self.labelTopRight, "ExpComp On", "ExpComp Off", Command.ExposureCompOn, Command.ExposureCompOff),
+            "CenterRight": lambda: self._cam("exposure_comp_step", 0),
+            "BottomRight": lambda: self._cam("exposure_comp_step", -1),
+            "MidRight": lambda: self._cam("exposure_comp_step", 1),
+            "TopRight": lambda: self.toggleCameraProperty("exposureCompOn", self.labelTopRight, "ExpComp On", "ExpComp Off", action=lambda state: self._cam("set_exposure_comp_on", state)),
             "Next": lambda: self.nextCamera(),
             "Prev": lambda: self.nextCamera(-1),
         })
@@ -1010,9 +1040,9 @@ class MainScreen(QMainWindow):
             "BottomLeft": lambda: self.changeView(self.networkConfigScreen),
             "CenterLeft": lambda: self.recallPreset(),
             "CenterMid": lambda: self.storePreset(),
-            "BottomRight": lambda: self.doCameraCommand(Command.GainDown),
-            "MidRight": lambda: self.doCameraCommand(Command.GainUp),
-            "TopRight": lambda: self.doCameraCommand(Command.GainReset),
+            "BottomRight": lambda: self._cam("gain_step", -1),
+            "MidRight": lambda: self._cam("gain_step", 1),
+            "TopRight": lambda: self._cam("gain_step", 0),
             "Next": lambda: self.nextCamera(),
             "Prev": lambda: self.nextCamera(-1),
         })
@@ -1090,19 +1120,19 @@ class MainScreen(QMainWindow):
             elif button == "gain":
                 self.changeView(self.gainScreen)
             elif button == "backlight":
-                self.toggleCameraProperty("backlightComp", buttonBacklight, "\nBacklight\nComp On\n", "\nBacklight\nComp Off\n", Command.BacklightCompOn, Command.BacklightCompOff)
+                self.toggleCameraProperty("backlightComp", buttonBacklight, "\nBacklight\nComp On\n", "\nBacklight\nComp Off\n", action=lambda state: self._cam("set_backlight_comp", state))
             elif button == "dynamicrange":
                 self.changeView(self.dynamicRangeMenu)
             elif button == "aperture":
                 self.changeView(self.apertureScreen)
             elif button == "highres":
-                self.toggleCameraProperty("highResolution", buttonHighRes, "\nHigh Resolution\nOn\n", "\nHigh Resolution\nOff\n", Command.HighResolutionOn, Command.HighResolutionOff)
+                self.toggleCameraProperty("highResolution", buttonHighRes, "\nHigh Resolution\nOn\n", "\nHigh Resolution\nOff\n", action=lambda state: self._cam("set_high_resolution", state))
             elif button == "noisereduction":
                 self.changeView(self.noiseReductionMenu)
             elif button == "highsensitivity":
-                self.toggleCameraProperty("highSensitivity", buttonHighSensitivity, "\nHigh Sensitivity\nOn\n", "\nHigh Sensitivity\nOff\n", Command.HighSensitivityOn, Command.HighSensitivityOff)
+                self.toggleCameraProperty("highSensitivity", buttonHighSensitivity, "\nHigh Sensitivity\nOn\n", "\nHigh Sensitivity\nOff\n", action=lambda state: self._cam("set_high_sensitivity", state))
             elif button == "infodisp":
-                self.toggleCameraProperty("infoDisplay", buttonInfoDisplay, "\nInfo Display\nOn\n", "\nInfo Display\nOff\n", Command.InfoDisplayOn, Command.InfoDisplayOff, default=False)
+                self.toggleCameraProperty("infoDisplay", buttonInfoDisplay, "\nInfo Display\nOn\n", "\nInfo Display\nOff\n", action=lambda state: self._cam("set_info_display", state), default=False)
 
         self.toggleCameraProperty("backlightComp", buttonBacklight, "\nBacklight\nComp On\n", "\nBacklight\nComp Off\n", toggle=False)
         self.toggleCameraProperty("highResolution", buttonHighRes, "\nHigh Resolution\nOn\n", "\nHigh Resolution\nOff\n", toggle=False)
@@ -1139,18 +1169,19 @@ class MainScreen(QMainWindow):
         layout.addWidget(buttonFrame)
 
         def buttonCallback(button):
-            if button=="auto":
-                self.doCameraCommand(Command.ExposureAuto)
-            elif button=="shutter":
-                self.doCameraCommand(Command.ExposureShutterPriority)
-            elif button=="iris":
-                self.doCameraCommand(Command.ExposureIrisPriority)
-            elif button=="manual":
-                self.doCameraCommand(Command.ExposureManual)
+            if button == "auto":
+                self._cam("set_exposure_mode", "auto")
+            elif button == "shutter":
+                self._cam("set_exposure_mode", "shutter")
+            elif button == "iris":
+                self._cam("set_exposure_mode", "iris")
+            elif button == "manual":
+                self._cam("set_exposure_mode", "manual")
 
-            time.sleep(0.05) # urghh
-            self.updateCameraProperties(type="block", full=False)
-            highlightButton(self.selectedCamera.properties.exposureMode, buttons)
+            time.sleep(0.05)  # urghh
+            self.updateCameraProperties()
+            if self.selectedCamera:
+                highlightButton(self.selectedCamera.properties.exposureMode, buttons)
             # self.changeView() # close the popup
 
         buttonAuto = QPushButton("\nFull Auto\n\n")
@@ -1202,20 +1233,21 @@ class MainScreen(QMainWindow):
 
         def buttonCallback(button):
             if button == "auto":
-                self.doCameraCommand(Command.WBAuto)
+                self._cam("set_wb_mode", "auto")
             elif button == "autotrack":
-                self.doCameraCommand(Command.WBATW)
+                self._cam("set_wb_mode", "atw")
             elif button == "indoor":
-                self.doCameraCommand(Command.WBIndoor)
+                self._cam("set_wb_mode", "indoor")
             elif button == "outdoor":
-                self.doCameraCommand(Command.WBOutdoor)
+                self._cam("set_wb_mode", "outdoor")
             elif button == "onepush":
-                self.doCameraCommand(Command.WBOnePush)
+                self._cam("set_wb_mode", "onepush")
             elif button == "manual":
-                self.doCameraCommand(Command.WBManual)
+                self._cam("set_wb_mode", "manual")
 
             self.updateCameraProperties()
-            highlightButton(self.selectedCamera.properties.whiteBalanceMode, buttons)
+            if self.selectedCamera:
+                highlightButton(self.selectedCamera.properties.whiteBalanceMode, buttons)
             # self.changeView()  # close the popup
 
         buttonAuto = QPushButton("\nAuto WB\n\n")
@@ -1272,13 +1304,13 @@ class MainScreen(QMainWindow):
 
         def buttonCallback(button):
             if button == "off":
-                self.doCameraCommand(Command.WideDynamicRangeOff)
+                self._cam("set_wdr", "off")
             elif button == "low":
-                self.doCameraCommand(Command.WideDynamicRangeLow)
+                self._cam("set_wdr", "low")
             elif button == "medium":
-                self.doCameraCommand(Command.WideDynamicRangeMed)
+                self._cam("set_wdr", "med")
             elif button == "high":
-                self.doCameraCommand(Command.WideDynamicRangeHigh)
+                self._cam("set_wdr", "high")
             # self.changeView()  # close the popup
 
         buttonOff = QPushButton("\nOff\n\n")
@@ -1328,19 +1360,20 @@ class MainScreen(QMainWindow):
 
         def buttonCallback(button):
             if button == "off":
-                self.doCameraCommand(Command.NoiseReductionOff)
+                self._cam("set_noise_reduction", 0)
             elif button == "1":
-                self.doCameraCommand(Command.NoiseReduction(1))
+                self._cam("set_noise_reduction", 1)
             elif button == "2":
-                self.doCameraCommand(Command.NoiseReduction(2))
+                self._cam("set_noise_reduction", 2)
             elif button == "3":
-                self.doCameraCommand(Command.NoiseReduction(3))
+                self._cam("set_noise_reduction", 3)
             elif button == "4":
-                self.doCameraCommand(Command.NoiseReduction(4))
+                self._cam("set_noise_reduction", 4)
             elif button == "5":
-                self.doCameraCommand(Command.NoiseReduction(5))
+                self._cam("set_noise_reduction", 5)
             self.updateCameraProperties()
-            highlightButton(self.selectedCamera.properties.noiseReduction, buttons)
+            if self.selectedCamera:
+                highlightButton(self.selectedCamera.properties.noiseReduction, buttons)
             # self.changeView()  # close the popup
 
         buttonOff = QPushButton("\nOff\n\n")

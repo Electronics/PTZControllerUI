@@ -43,6 +43,16 @@ class CameraPinger(QThread):
                     #todo do the ping / camera check
                     cameraName = self.cameraList[self.index]
                     camera = self.cameras[cameraName]
+
+                    if getattr(camera, "is_serial", False):
+                        status = 1 if camera.is_connected else -1
+                        self.cameraUpdate.emit((cameraName, status))
+                        self.index += 1
+                        if self.index >= len(self.cameraList):
+                            self.index = 0
+                            self.cameraList = list(self.cameras)
+                        continue
+
                     ip = camera.ip
 
                     if os.name=="nt":

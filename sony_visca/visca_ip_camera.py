@@ -7,6 +7,7 @@ import re
 import ipaddress
 
 from InquiryDecode import CameraProperties
+from PTZCameraBase import PTZCameraBase
 from sony_visca import aioudp
 from sony_visca.visca_commands import Inquiry, Command
 from sony_visca.myqueue import MyQueue
@@ -40,7 +41,7 @@ class LoopThread(threading.Thread):
 		self.ready.wait()
 
 
-class ViscaIPCamera:
+class ViscaIPCamera(PTZCameraBase):
 	_LOOP_THREAD = None
 	_LOCAL_SOCK = None
 	_CONNECTED_CAMS = 0
@@ -306,9 +307,209 @@ class ViscaIPCamera:
 			if raise_on_timeout:
 				raise
 
+	# -------------------------------------------------------------------------
+	# Semantic camera interface (PTZCameraBase implementation)
+	# -------------------------------------------------------------------------
+
+	def pan_tilt_speed(self, pan: int, tilt: int):
+		"""
+		Move pan/tilt at the given signed speeds.
+		pan:  negative = left,  positive = right,  0 = stop  (-18..18)
+		tilt: negative = down,  positive = up,     0 = stop  (-17..17)
+		"""
+		if pan == 0 and tilt == 0:
+			cmd = Command.PanTiltStop()
+		elif pan < 0 and tilt == 0:
+			cmd = Command.PanTiltLeft(panSpeed=-pan)
+		elif pan > 0 and tilt == 0:
+			cmd = Command.PanTiltRight(panSpeed=pan)
+		elif pan == 0 and tilt > 0:
+			cmd = Command.PanTiltUp(tiltSpeed=tilt)
+		elif pan == 0 and tilt < 0:
+			cmd = Command.PanTiltDown(tiltSpeed=-tilt)
+		elif pan < 0 and tilt > 0:
+			cmd = Command.PanTiltUpLeft(panSpeed=-pan, tiltSpeed=tilt)
+		elif pan > 0 and tilt > 0:
+			cmd = Command.PanTiltUpRight(panSpeed=pan, tiltSpeed=tilt)
+		elif pan < 0 and tilt < 0:
+			cmd = Command.PanTiltDownLeft(panSpeed=-pan, tiltSpeed=-tilt)
+		else:
+			cmd = Command.PanTiltDownRight(panSpeed=pan, tiltSpeed=-tilt)
+		self.queueCommands(Command(cmd))
+
+	def zoom_speed(self, speed: int):
+		"""speed: negative = wide,  positive = tele,  0 = stop  (-7..7)"""
+		if speed == 0:
+			cmd = Command.ZoomStop
+		elif speed > 0:
+			cmd = Command.ZoomTeleVariable(speed)
+		else:
+			cmd = Command.ZoomWideVariable(-speed)
+		self.queueCommands(Command(cmd))
+
+	def focus_speed(self, speed: int):
+		"""speed: negative = near,  positive = far,  0 = stop  (-7..7)"""
+		if speed == 0:
+			cmd = Command.FocusStop
+		elif speed > 0:
+			cmd = Command.FocusFar
+		else:
+			cmd = Command.FocusNear
+		self.queueCommands(Command(cmd))
+
+	def auto_focus(self, enable: bool):
+		if enable:
+			self.queueCommands(Command(Command.AutoFocus))
+		else:
+			self.queueCommands(Command(Command.ManualFocus))
+
+	def focus_one_push(self):
+		self.queueCommands(Command(Command.FocusOnePush))
+
+	def recall_preset(self, num: int):
+		self.queueCommands(Command(Command.MemoryRecall(num)))
+
+	def store_preset(self, num: int):
+		self.queueCommands(Command(Command.MemorySet(num)))
+
+	def home(self):
+		self.queueCommands(Command(Command.PanTiltHome))
+
+	def pan_tilt_reset(self):
+		self.queueCommands(Command(Command.PanTiltReset, skipCompletion=True))
+
+	def zoom_to_wide(self):
+		self.queueCommands(Command(Command.ZoomPos(0)))
+
+	def iris_step(self, direction: int):
+		if direction > 0:
+			cmd = Command.IrisUp
+		elif direction < 0:
+			cmd = Command.IrisDown
+		else:
+			cmd = Command.IrisReset
+		self.queueCommands(Command(cmd))
+
+	def shutter_step(self, direction: int):
+		if direction > 0:
+			cmd = Command.ShutterUp
+		elif direction < 0:
+			cmd = Command.ShutterDown
+		else:
+			cmd = Command.ShutterReset
+		self.queueCommands(Command(cmd))
+
+	def gain_step(self, direction: int):
+		if direction > 0:
+			cmd = Command.GainUp
+		elif direction < 0:
+			cmd = Command.GainDown
+		else:
+			cmd = Command.GainReset
+		self.queueCommands(Command(cmd))
+
+	def exposure_comp_step(self, direction: int):
+		if direction > 0:
+			cmd = Command.ExposureCompUp
+		elif direction < 0:
+			cmd = Command.ExposureCompDown
+		else:
+			cmd = Command.ExposureCompReset
+		self.queueCommands(Command(cmd))
+
+	def set_exposure_comp_on(self, enable: bool):
+		if enable:
+			self.queueCommands(Command(Command.ExposureCompOn))
+		else:
+			self.queueCommands(Command(Command.ExposureCompOff))
+
+	def set_exposure_mode(self, mode: str):
+		modes = {
+			"auto": Command.ExposureAuto,
+			"shutter": Command.ExposureShutterPriority,
+			"iris": Command.ExposureIrisPriority,
+			"manual": Command.ExposureManual,
+		}
+		if mode in modes:
+			self.queueCommands(Command(modes[mode]))
+
+	def set_wb_mode(self, mode: str):
+		modes = {
+			"auto": Command.WBAuto,
+			"atw": Command.WBATW,
+			"indoor": Command.WBIndoor,
+			"outdoor": Command.WBOutdoor,
+			"onepush": Command.WBOnePush,
+			"manual": Command.WBManual,
+		}
+		if mode in modes:
+			self.queueCommands(Command(modes[mode]))
+
+	def wb_one_push_trigger(self):
+		self.queueCommands(Command(Command.WBOnePushTrigger))
+
+	def aperture_step(self, direction: int):
+		if direction > 0:
+			cmd = Command.ApertureUp
+		elif direction < 0:
+			cmd = Command.ApertureDown
+		else:
+			cmd = Command.ApertureReset
+		self.queueCommands(Command(cmd))
+
+	def set_backlight_comp(self, enable: bool):
+		if enable:
+			self.queueCommands(Command(Command.BacklightCompOn))
+		else:
+			self.queueCommands(Command(Command.BacklightCompOff))
+
+	def set_wdr(self, level: str):
+		levels = {
+			"off": Command.WideDynamicRangeOff,
+			"low": Command.WideDynamicRangeLow,
+			"med": Command.WideDynamicRangeMed,
+			"high": Command.WideDynamicRangeHigh,
+		}
+		if level in levels:
+			self.queueCommands(Command(levels[level]))
+
+	def set_high_resolution(self, enable: bool):
+		if enable:
+			self.queueCommands(Command(Command.HighResolutionOn))
+		else:
+			self.queueCommands(Command(Command.HighResolutionOff))
+
+	def set_noise_reduction(self, level: int):
+		if level == 0:
+			cmd = Command.NoiseReductionOff
+		else:
+			cmd = Command.NoiseReduction(level)
+		self.queueCommands(Command(cmd))
+
+	def set_high_sensitivity(self, enable: bool):
+		if enable:
+			self.queueCommands(Command(Command.HighSensitivityOn))
+		else:
+			self.queueCommands(Command(Command.HighSensitivityOff))
+
+	def set_info_display(self, enable: bool):
+		if enable:
+			self.queueCommands(Command(Command.InfoDisplayOn))
+		else:
+			self.queueCommands(Command(Command.InfoDisplayOff))
+
+	def set_ip(self, **kwargs):
+		self.setIP(**kwargs)
+
+	def refresh_properties(self):
+		self.properties.decodeBlockControl(self.inquire(Command(Inquiry.BlockControl)))
+		self.properties.decodeBlockOther(self.inquire(Command(Inquiry.BlockOther)))
+		self.properties.decodeBlockEnlargement1(self.inquire(Command(Inquiry.BlockEnlargement)))
+		self.properties.decodeBlockLens(self.inquire(Command(Inquiry.BlockLens)))
+		self.properties.decodePanTiltPosition(self.inquire(Command(Inquiry.PanTiltPos)))
+
 	@classmethod
 	def discoverCameras(cls):
-		# UDP socket, enable broadcast, and socket reuse (hah if even that worked)
 		s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
 		s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 		s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)

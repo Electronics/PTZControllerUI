@@ -3,7 +3,6 @@ import logging
 import re
 import traceback
 from PyQt5.QtCore import QThread, pyqtSignal
-from sony_visca.visca_commands import Command
 
 log = logging.getLogger("SerialControl")
 log.setLevel(logging.DEBUG)
@@ -17,7 +16,8 @@ class SerialControl(QThread):
     buttonPressSignal = pyqtSignal(int)
     buttonReleaseSignal = pyqtSignal(int)
     uiSignal = pyqtSignal(list)
-    cameraControl = pyqtSignal(object)
+    panTiltSignal = pyqtSignal(int, int)
+    zoomSignal = pyqtSignal(int)
 
     _isRunning = True
 
@@ -51,59 +51,11 @@ class SerialControl(QThread):
         if self.vx_last != self.vx or self.vy_last != self.vy:
             self.vx_last = self.vx
             self.vy_last = self.vy
-            cmd = None
-            if self.vx == 0 and self.vy == 0:
-                # Stop
-                cmd = Command.PanTiltStop()
-                log.debug("move stop")
-            elif self.vx < 0 and self.vy == 0:
-                # Left
-                cmd = Command.PanTiltLeft(panSpeed=self.vx * -1)
-                log.debug("moving left")
-            elif self.vx > 0 and self.vy == 0:
-                # Right
-                cmd = Command.PanTiltRight(panSpeed=self.vx)
-                log.debug("moving right")
-            elif self.vx == 0 and self.vy > 0:
-                # Up
-                cmd = Command.PanTiltUp(tiltSpeed=self.vy)
-                log.debug("moving up")
-            elif self.vx == 0 and self.vy < 0:
-                # Down
-                cmd = Command.PanTiltDown(tiltSpeed=self.vy * -1)
-                log.debug("moving down")
-            elif self.vx < 0 and self.vy > 0:
-                # Up Left
-                cmd = Command.PanTiltUpLeft(panSpeed=self.vx * -1, tiltSpeed=self.vy)
-                log.debug("moving up-left")
-            elif self.vx > 0 and self.vy > 0:
-                # Up Right
-                cmd = Command.PanTiltUpRight(panSpeed=self.vx, tiltSpeed=self.vy)
-                log.debug("moving up-right")
-            elif self.vx < 0 and self.vy < 0:
-                # Down Left
-                cmd = Command.PanTiltDownLeft(panSpeed=self.vx * -1, tiltSpeed=self.vy * -1)
-                log.debug("moving down-left")
-            elif self.vx > 0 and self.vy < 0:
-                # Down Right
-                cmd = Command.PanTiltDownRight(panSpeed=self.vx, tiltSpeed=self.vy * -1)
-                log.debug("moving down-right")
-            if cmd:
-                self.cameraControl.emit(Command(cmd))
+            self.panTiltSignal.emit(self.vx, self.vy)
 
         if self.vz_last != self.vz:
             self.vz_last = self.vz
-            if self.vz == 0:
-                log.debug("zoom stop")
-                cmd = Command.ZoomStop
-            elif self.vz > 0:
-                log.debug("zoom in")
-                cmd = Command.ZoomTeleVariable(abs(self.vz))
-            else:
-                log.debug("zoom out")
-                cmd = Command.ZoomWideVariable(abs(self.vz))
-            if cmd:
-                self.cameraControl.emit(Command(cmd))
+            self.zoomSignal.emit(self.vz)
 
     def isConnected(self):
         if not self.port or not self.port.is_open:
