@@ -291,8 +291,10 @@ class MainScreen(QMainWindow):
             if row["type"] == "sony":
                 extras.append(ViscaIPCamera(display_name if display_name else row["name"], row["ip"], row["mac"]))
             elif row["type"] == "panasonic_serial":
-                port = row["ip"].replace("serial:", "") if row["ip"].startswith("serial:") else row["ip"]
-                extras.append(PanasonicSerialCamera(display_name or row["name"], port=port, mac=row["mac"]))
+                if row["ip"].startswith("serial:"):
+                    log.warning("Skipping legacy serial entry for %s — re-add as a Panasonic bridge camera", row["name"])
+                    continue
+                extras.append(PanasonicSerialCamera(display_name or row["name"], host=row["ip"], mac=row["mac"]))
             else:
                 extras.append(ViscaIPCamera(display_name if display_name else row["name"], row["ip"], row["mac"], port=1259, simple_visca=True))
         log.info("Found %d extra cameras (from db) (includes autocreated with added display names)", len(extras))
@@ -759,18 +761,18 @@ class MainScreen(QMainWindow):
                     return
 
                 if newName.startswith("@"):
-                    # Serial camera: prompt for port instead of IP
+                    # Panasonic camera via UDP bridge: prompt for bridge IP
                     cam_name = newName.lstrip("@").strip() or newName
-                    def setPort(port):
-                        if not port:
+                    def setBridgeIP(ip):
+                        if not ip:
                             self.popup("Canceled", 500)
                             return
-                        cam = PanasonicSerialCamera(cam_name, port=port)
+                        cam = PanasonicSerialCamera(cam_name, host=ip)
                         try:
                             cam.initialise()
                         except Exception as e:
-                            self.popup(f"Failed to open {port}: {e}")
-                            log.warning("Failed to open serial port %s: %s", port, e)
+                            self.popup(f"Failed to connect to {ip}: {e}")
+                            log.warning("Failed to connect to bridge %s: %s", ip, e)
                             return
                         cam_key = str(cam)
                         camItem = QListWidgetItem(cam_key)
@@ -785,7 +787,7 @@ class MainScreen(QMainWindow):
                             database.commit()
                         except sqlite3.IntegrityError:
                             log.warning("Cannot add manual camera to database due to already-existing entry")
-                    self.ButtonControl.input("COM4", "Serial Port", setPort)
+                    self.ButtonControl.input("192.168.1.100", "Bridge IP", setBridgeIP)
                     return
 
                 def setIP(newip_):
@@ -834,7 +836,7 @@ class MainScreen(QMainWindow):
                 self.ButtonControl.functionPressDict["CenterMid"] = lambda: self.ButtonControl.typeChar(".")
                 self.ButtonControl.input("", "Camera IP", setIP)
 
-            self.ButtonControl.input("", "Camera Name (# simpleVisca, @ serial)", setName)
+            self.ButtonControl.input("", "Camera Name (# simpleVisca, @ Panasonic bridge)", setName)
 
         def removeCamera():
             try:

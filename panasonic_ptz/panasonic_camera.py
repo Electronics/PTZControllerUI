@@ -1,9 +1,5 @@
 import logging
-import queue
-import threading
-import time
-
-import serial
+import socket
 
 from InquiryDecode import CameraProperties
 from PTZCameraBase import PTZCameraBase
@@ -11,180 +7,127 @@ from PTZCameraBase import PTZCameraBase
 log = logging.getLogger("panasonic")
 log.setLevel(logging.DEBUG)
 
+BRIDGE_PORT = 1259
+
 
 def _ptz_speed(val: int) -> str:
-    """
-    Map a signed speed value to a Panasonic 2-digit speed string.
-
-    Panasonic uses 1–99 with 50 = stop:
-      - Values below 50 move in the negative direction (left/down/wide/near)
-      - Values above 50 move in the positive direction (right/up/tele/far)
-
-    Input val is added to 50 and clamped to 1–99.
-    """
     return f"{max(1, min(99, 50 + val)):02d}"
+
+
+def _scale_speed(val: int, max_input: int) -> int:
+    if val == 0:
+        return 0
+    sign = 1 if val > 0 else -1
+    t = (abs(val) - 1) / (max_input - 1)
+    return sign * max(1, round(1 + 48 * t ** 1.3))
 
 
 class PanasonicSerialCamera(PTZCameraBase):
     """
-    Panasonic AW-HE40 (and compatible) camera controlled over RS-422 serial.
+    Panasonic AW-HE40 controlled via a UDP→serial bridge (serial_bridge.py).
 
-    Commands are ASCII strings sent to two logical channels on the same wire:
-      - PTZ head channel: strings starting with '#' (pan, tilt, zoom, focus, presets)
-      - Camera control channel: strings without '#' (iris, focus mode, etc.)
+    Commands are ASCII strings sent as UDP datagrams to the bridge, which
+    forwards them over RS-422 at 9600 baud with the required inter-command delay.
 
-    The camera echoes each command back as a response (lowercase mnemonic).
-    A minimum of 130 ms must elapse between consecutive commands.
-
-    Future transport swap: replace serial.Serial with a UDP socket that
-    forwards the same ASCII strings (serial-over-UDP).
+    socket.send() writes to the kernel buffer and returns immediately, so all
+    command methods are non-blocking and safe to call from the UI thread.
     """
 
-    is_serial = True
+    is_serial = False
     simple_visca = False
     supports_network_config = False
 
-    def __init__(self, name: str, port: str = "COM4", baud: int = 9600, mac: str = None):
+    def __init__(self, name: str, host: str = "localhost", port: int = BRIDGE_PORT, mac: str = None):
         self.name = name
+        self.host = host
         self.port = port
-        self.baud = baud
-        self.ip = f"serial:{port}"
-        self.mac = mac if mac is not None else f"panasonic:{port}"
+        self.ip = host
+        self.mac = mac if mac is not None else f"panasonic:{host}"
         self.is_connected = False
         self.properties = CameraProperties()
-        self._serial = None
-        self._queue = queue.Queue()
-        self._stop = threading.Event()
-        self._worker = None
+        self._sock = None
 
     def __str__(self):
-        return f"{self.name} [Panasonic {self.port}]"
+        return f"{self.name} [Panasonic {self.host}:{self.port}]"
 
     # --- Lifecycle ---
 
     def initialise(self):
-        self._serial = serial.Serial(self.port, self.baud, timeout=1)
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            self._sock.connect((self.host, self.port))
+        except OSError as e:
+            self._sock.close()
+            self._sock = None
+            log.error("Cannot resolve bridge address %s:%d: %s", self.host, self.port, e)
+            return
         self.is_connected = True
-        self._stop.clear()
-        self._worker = threading.Thread(
-            target=self._run,
-            daemon=True,
-            name=f"panasonic-{self.port}",
-        )
-        self._worker.start()
-        log.info("Panasonic serial camera connected on %s at %d baud", self.port, self.baud)
+        log.info("Panasonic UDP camera connected to %s:%d", self.host, self.port)
 
     def close(self):
-        self._stop.set()
-        if self._worker is not None:
-            self._worker.join(timeout=2)
-        if self._serial is not None and self._serial.is_open:
-            self._serial.close()
+        if self._sock is not None:
+            self._sock.close()
+            self._sock = None
         self.is_connected = False
-        log.info("Panasonic serial camera on %s closed", self.port)
+        log.info("Panasonic UDP camera %s closed", self.host)
 
-    # --- Internal serial worker ---
+    # --- Internal send ---
 
-    def _run(self):
-        while not self._stop.is_set():
-            try:
-                cmd = self._queue.get(timeout=0.1)
-                self._send(cmd)
-                time.sleep(0.13)  # 130 ms minimum between commands per Panasonic spec
-            except queue.Empty:
-                pass
-
-    def _send(self, s: str):
+    def _send(self, cmd: str):
         try:
-            log.debug("Panasonic TX: %r", s)
-            self._serial.write((s + "\r").encode("ascii"))
-            response = self._serial.readline()
-            log.debug("Panasonic RX: %r", response)
-        except serial.SerialException as e:
-            log.error("Serial error on %s: %s", self.port, e)
+            log.debug("Panasonic TX: %s", cmd)
+            self._sock.send(cmd.encode("ascii"))
+        except OSError as e:
+            log.error("UDP send error to %s:%d: %s", self.host, self.port, e)
             self.is_connected = False
-
-    def _enqueue(self, cmd: str, clear: bool = True):
-        """
-        Add a command string to the send queue.
-        clear=True (default) discards any pending commands first, so a new
-        movement command always takes immediate effect.
-        clear=False appends without discarding (for non-overriding commands).
-        """
-        if clear:
-            while not self._queue.empty():
-                try:
-                    self._queue.get_nowait()
-                except queue.Empty:
-                    break
-        self._queue.put(cmd)
 
     # --- Movement ---
 
     def pan_tilt_speed(self, pan: int, tilt: int):
-        """
-        Combined pan+tilt speed command.
-        pan:  negative = left,  positive = right,  0 = stop  (-18..18)
-        tilt: negative = down,  positive = up,     0 = stop  (-17..17)
-        """
-        self._enqueue(f"#PTS{_ptz_speed(pan)}{_ptz_speed(tilt)}")
+        self._send(f"#PTS{_ptz_speed(_scale_speed(pan, 16))}{_ptz_speed(_scale_speed(tilt, 16))}")
 
     def zoom_speed(self, speed: int):
-        """
-        speed: negative = wide,  positive = tele,  0 = stop  (-7..7)
-        Scaled by 7 to spread across the Panasonic 1–49 offset range.
-        """
-        self._enqueue(f"#Z{_ptz_speed(speed * 7)}")
+        self._send(f"#Z{_ptz_speed(_scale_speed(speed, 7))}")
 
     # --- Focus ---
 
     def focus_speed(self, speed: int):
-        """
-        speed: negative = near,  positive = far,  0 = stop  (-7..7)
-        Scaled by 7 to spread across the Panasonic 1–49 offset range.
-        """
-        self._enqueue(f"#F{_ptz_speed(speed * 7)}")
+        self._send(f"#F{_ptz_speed(_scale_speed(speed, 7))}")
 
     def auto_focus(self, enable: bool):
         if enable:
-            self._enqueue("#D11")
+            self._send("#D11")
         else:
-            self._enqueue("#D10")
+            self._send("#D10")
 
     def focus_one_push(self):
-        # Camera control channel (no '#' prefix); does not override movement queue
-        self._enqueue("OSE:69:1", clear=False)
+        self._send("OSE:69:1")
 
     # --- Presets ---
 
     def recall_preset(self, num: int):
-        self._enqueue(f"#R{num:02d}")
+        self._send(f"#R{num:02d}")
 
     def store_preset(self, num: int):
-        self._enqueue(f"#M{num:02d}")
+        self._send(f"#M{num:02d}")
 
     # --- Home / reset ---
 
     def home(self):
-        # Recall preset 00 as the home position
-        self._enqueue("#R00")
+        self._send("#R00")
 
     def zoom_to_wide(self):
-        # 0x555 = wide end of zoom range
-        self._enqueue("#AXZ555")
+        self._send("#AXZ555")
 
     # --- Iris ---
 
     def iris_step(self, direction: int):
         if direction > 0:
-            self._enqueue("#I99")  # open
+            self._send("#I99")
         elif direction < 0:
-            self._enqueue("#I01")  # close
-        # direction == 0 (reset): no direct Panasonic equivalent; ignore
+            self._send("#I01")
 
     # --- Properties refresh ---
 
     def refresh_properties(self):
-        # Stub: position queries (#APC, #GZ, #GF) not yet implemented.
-        # Sliders will not update for this camera type.
         pass

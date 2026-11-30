@@ -99,17 +99,21 @@ class SerialControl(QThread):
                         # pan 1-slow to 18-fast, tilt 1-slow to 17-fast
                         if command=="X":
                             x = int(dataSplit["num0"])
-                            self.vx = int(float(x)/JOYSTICK_NUM_STEPS*18)
-                            log.debug("X position %d converted to speed %d", x, self.vx)
+                            self.vx = x
+                            log.debug("X: %d", x)
                             movementCommand = True
                         elif command=="Y":
                             y = int(dataSplit["num0"])
-                            self.vy = int(float(y) / JOYSTICK_NUM_STEPS * 17)
-                            log.debug("Y position %d converted to speed %d", y, self.vy)
+                            self.vy = y
+                            log.debug("Y: %d", y)
                             movementCommand = True
                         elif command=="Z":
                             z = int(dataSplit["num0"])
-                            self.vz = int(float(z) / JOYSTICK_NUM_STEPS * 7)
+                            if z == 0:
+                                self.vz = 0
+                            else:
+                                sign = 1 if z > 0 else -1
+                                self.vz = sign * max(1, round(abs(float(z)) / JOYSTICK_NUM_STEPS * 7))
                             log.debug("Z position %d converted to speed %d", z, self.vz)
                             movementCommand = True
                         elif command=="P":
