@@ -3,6 +3,7 @@ import socket
 
 from InquiryDecode import CameraProperties
 from PTZCameraBase import PTZCameraBase
+from SerialControl import JOYSTICK_NUM_STEPS
 
 log = logging.getLogger("panasonic")
 log.setLevel(logging.DEBUG)
@@ -84,7 +85,7 @@ class PanasonicSerialCamera(PTZCameraBase):
     # --- Movement ---
 
     def pan_tilt_speed(self, pan: int, tilt: int):
-        self._send(f"#PTS{_ptz_speed(_scale_speed(pan, 16))}{_ptz_speed(_scale_speed(tilt, 16))}")
+        self._send(f"#PTS{_ptz_speed(_scale_speed(pan, JOYSTICK_NUM_STEPS))}{_ptz_speed(_scale_speed(tilt, JOYSTICK_NUM_STEPS))}")
 
     def zoom_speed(self, speed: int):
         self._send(f"#Z{_ptz_speed(_scale_speed(speed, 7))}")

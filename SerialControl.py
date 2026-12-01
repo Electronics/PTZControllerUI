@@ -8,7 +8,9 @@ log = logging.getLogger("SerialControl")
 log.setLevel(logging.DEBUG)
 
 SERIAL_PORT = "/dev/serial0"
-JOYSTICK_NUM_STEPS = 16 # number of steps in the +ve and -ve directions
+JOYSTICK_NUM_STEPS = 64 # number of steps in the +ve and -ve directions
+PANTILT_DEADBAND = 2    # steps either side of centre treated as stopped
+ZOOM_DEADBAND = 2       # steps either side of centre treated as stopped
 
 serialRegex = re.compile(r"(?P<command>[A-Z]+)(?P<num0>-?[0-9]+)?(,(?P<num1>-?[0-9]+)(,(?P<num2>-?[0-9]+),(?P<num3>-?[0-9]+),(?P<num4>-?[0-9]+),(?P<num5>-?[0-9]+)(,(?P<num6>-?[0-9]+),(?P<num7>-?[0-9]+),(?P<num8>-?[0-9]+))?)?)?")
 
@@ -96,20 +98,26 @@ class SerialControl(QThread):
                     command = dataSplit["command"]
                     try:
                         movementCommand = False
-                        # pan 1-slow to 18-fast, tilt 1-slow to 17-fast
+                        # pan 1-slow to JOYSTICK_NUM_STEPS-fast, tilt same
                         if command=="X":
                             x = int(dataSplit["num0"])
-                            self.vx = x
+                            if abs(x) <= PANTILT_DEADBAND:
+                                self.vx = 0
+                            else:
+                                self.vx = x
                             log.debug("X: %d", x)
                             movementCommand = True
                         elif command=="Y":
                             y = int(dataSplit["num0"])
-                            self.vy = y
+                            if abs(y) <= PANTILT_DEADBAND:
+                                self.vy = 0
+                            else:
+                                self.vy = y
                             log.debug("Y: %d", y)
                             movementCommand = True
                         elif command=="Z":
                             z = int(dataSplit["num0"])
-                            if z == 0:
+                            if abs(z) <= ZOOM_DEADBAND:
                                 self.vz = 0
                             else:
                                 sign = 1 if z > 0 else -1

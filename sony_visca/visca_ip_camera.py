@@ -8,9 +8,12 @@ import ipaddress
 
 from InquiryDecode import CameraProperties
 from PTZCameraBase import PTZCameraBase
+from SerialControl import JOYSTICK_NUM_STEPS
 from sony_visca import aioudp
 from sony_visca.visca_commands import Inquiry, Command
 from sony_visca.myqueue import MyQueue
+
+_VISCA_PAN_MAX = 18
 
 socket.setdefaulttimeout(2)
 
@@ -317,6 +320,8 @@ class ViscaIPCamera(PTZCameraBase):
 		pan:  negative = left,  positive = right,  0 = stop  (-18..18)
 		tilt: negative = down,  positive = up,     0 = stop  (-17..17)
 		"""
+		pan  = round(pan  * _VISCA_PAN_MAX / JOYSTICK_NUM_STEPS)
+		tilt = round(tilt * _VISCA_PAN_MAX / JOYSTICK_NUM_STEPS)
 		if pan == 0 and tilt == 0:
 			cmd = Command.PanTiltStop()
 		elif pan < 0 and tilt == 0:

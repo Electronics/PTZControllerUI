@@ -377,18 +377,21 @@ class MainScreen(QMainWindow):
                     self.cameraListWidget.addItem(cameraItem)
 
                 else:
-                    # camera already existed (presumably)
+                    # camera already existed — reuse the initialized object so is_connected stays True
                     oldName = known_names[known_ips.index(cam.ip)]
-                    self.cameras.pop(oldName)
-                    if oldName in notFound: # in case there's a duplicate ip or something
+                    old_cam = self.cameras.pop(oldName)
+                    if oldName in notFound:
                         notFound.remove(oldName)
                     if oldName in stuckCameras:
                         stuckCameras.remove(oldName)
 
-                    self.cameras[str(cam)] = cam
+                    old_cam.name = cam.name
+                    new_key = str(old_cam)
+                    self.cameras[new_key] = old_cam
                     items = self.cameraListWidget.findItems(oldName, QtCore.Qt.MatchExactly)
-                    if len(items)==1:
-                        items[0].setData(QtCore.Qt.UserRole, cam)
+                    if len(items) == 1:
+                        items[0].setText(new_key)
+                        items[0].setData(QtCore.Qt.UserRole, old_cam)
                     else:
                         log.error("Failed to find existing camera in QListWidget")
 
@@ -501,6 +504,8 @@ class MainScreen(QMainWindow):
             if self.selectedCamera is None:
                 return
             camera = self.selectedCamera
+        if not camera.is_connected:
+            return
         camera.refresh_properties()
         self.updatePropertiesUI()
 
