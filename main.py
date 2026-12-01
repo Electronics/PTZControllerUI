@@ -479,11 +479,11 @@ class MainScreen(QMainWindow):
             return None
         try:
             if checkParameter("iris") is not None:
-                self.labelIris.setText(Lookups.Iris[self.selectedCamera.properties.iris])
+                self.labelIris.setText(Lookups.Iris.get(self.selectedCamera.properties.iris, "—"))
             if checkParameter("gain") is not None:
                 self.labelGain.setText(str(self.selectedCamera.properties.gain*3)+" dB")
             if checkParameter("shutter") is not None:
-                self.labelShutter.setText(Lookups.Shutter[self.selectedCamera.properties.shutter])
+                self.labelShutter.setText(Lookups.Shutter.get(self.selectedCamera.properties.shutter, "—"))
             if checkParameter("zoom") is not None:
                 self.sliderZoom.setValue(self.selectedCamera.properties.zoom)
             if checkParameter("focus") is not None:
@@ -1104,6 +1104,8 @@ class MainScreen(QMainWindow):
         buttonHighSensitivity.clicked.connect(lambda event: buttonCallback("highsensitivity"))
         buttonInfoDisplay = QPushButton("\nInfo Display\nOff\n")
         buttonInfoDisplay.clicked.connect(lambda event: buttonCallback("infodisp"))
+        buttonRecallSpeed = QPushButton("\nRecall\nSpeed\n")
+        buttonRecallSpeed.clicked.connect(lambda event: buttonCallback("recallspeed"))
         buttonLayout.addWidget(buttonExposure,0,0)
         buttonLayout.addWidget(buttonWhiteBalance,0,1)
         buttonLayout.addWidget(buttonExpComp,0,2)
@@ -1115,6 +1117,7 @@ class MainScreen(QMainWindow):
         buttonLayout.addWidget(buttonNoiseReduction,2,0)
         buttonLayout.addWidget(buttonHighSensitivity,2,1)
         buttonLayout.addWidget(buttonInfoDisplay,2,2)
+        buttonLayout.addWidget(buttonRecallSpeed,2,3)
 
         def buttonCallback(button):
             # seperate callback function rather than lambdas as often in duplciates of this menu we want to run a command AND close the popup
@@ -1140,6 +1143,8 @@ class MainScreen(QMainWindow):
                 self.toggleCameraProperty("highSensitivity", buttonHighSensitivity, "\nHigh Sensitivity\nOn\n", "\nHigh Sensitivity\nOff\n", action=lambda state: self._cam("set_high_sensitivity", state))
             elif button == "infodisp":
                 self.toggleCameraProperty("infoDisplay", buttonInfoDisplay, "\nInfo Display\nOn\n", "\nInfo Display\nOff\n", action=lambda state: self._cam("set_info_display", state), default=False)
+            elif button == "recallspeed":
+                self.changeView(self.recallSpeedMenu)
 
         self.toggleCameraProperty("backlightComp", buttonBacklight, "\nBacklight\nComp On\n", "\nBacklight\nComp Off\n", toggle=False)
         self.toggleCameraProperty("highResolution", buttonHighRes, "\nHigh Resolution\nOn\n", "\nHigh Resolution\nOff\n", toggle=False)
@@ -1408,6 +1413,57 @@ class MainScreen(QMainWindow):
 
         self.layout().addWidget(frame)
         frame.setFixedSize(500, 200)
+        frame.move(int(self.width() / 2 - frame.width() / 2), int(self.height() / 2 - frame.height() / 2))
+        self.tempUI.append(frame)
+
+    def recallSpeedMenu(self):
+        cancelFrame = QFrame()
+        cancelFrame.resize(self.size())
+        cancelFrame.mousePressEvent = lambda e: self.changeView()
+        self.layout().addWidget(cancelFrame)
+        self.tempUI.append(cancelFrame)
+
+        frame = QFrame()
+        frame.setFrameShape(QFrame.Box)
+        frame.setFrameShadow(QFrame.Raised)
+        frame.setLineWidth(5)
+        frame.setAutoFillBackground(True)
+        layout = QVBoxLayout()
+        buttonFrame = QFrame()
+        buttonLayout = QHBoxLayout()
+        buttonFrame.setLayout(buttonLayout)
+        buttonFrame.setFont(QFont("MS Shell Dlg 2", 14))
+        frame.setLayout(layout)
+        title = QLabel("Recall Speed")
+        title.setFont(QFont("MS Shell Dlg 2", 20))
+        title.setAlignment(QtCore.Qt.AlignCenter)
+        layout.addWidget(title)
+        layout.addWidget(buttonFrame)
+
+        def buttonCallback(table):
+            self._cam("set_preset_speed_table", table)
+            time.sleep(0.05)
+            self.updateCameraProperties()
+            if self.selectedCamera and hasattr(self.selectedCamera.properties, "presetSpeedTable"):
+                highlightButton(self.selectedCamera.properties.presetSpeedTable, buttons)
+
+        buttonSlow = QPushButton("\nSlow\n\n")
+        buttonSlow.clicked.connect(lambda event: buttonCallback(0))
+        buttonMid = QPushButton("\nMedium\n\n")
+        buttonMid.clicked.connect(lambda event: buttonCallback(1))
+        buttonFast = QPushButton("\nFast\n\n")
+        buttonFast.clicked.connect(lambda event: buttonCallback(2))
+        buttonLayout.addWidget(buttonSlow)
+        buttonLayout.addWidget(buttonMid)
+        buttonLayout.addWidget(buttonFast)
+
+        buttons = [buttonSlow, buttonMid, buttonFast]
+        styleButtons(buttons)
+        if self.selectedCamera and hasattr(self.selectedCamera.properties, "presetSpeedTable"):
+            highlightButton(self.selectedCamera.properties.presetSpeedTable, buttons)
+
+        self.layout().addWidget(frame)
+        frame.setFixedSize(400, 200)
         frame.move(int(self.width() / 2 - frame.width() / 2), int(self.height() / 2 - frame.height() / 2))
         self.tempUI.append(frame)
 
