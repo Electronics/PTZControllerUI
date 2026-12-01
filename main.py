@@ -151,7 +151,7 @@ class MainScreen(QMainWindow):
         super(QGraphicsRectItem, self.camPosRect).mouseMoveEvent(event)
         x = self.camPosRect.pos().x()-(self.camPosScene.width() / 2) + (self.camPosRect.rect().width())
         y = self.camPosRect.pos().y()-(self.camPosScene.height() / 2) + (self.camPosRect.rect().height())
-        NUM_STAGES = 16
+        NUM_STAGES = 32
         x = min(max(int(x/(self.camPosScene.width()/2/(NUM_STAGES+1))),-NUM_STAGES),NUM_STAGES)
         y = -min(max(int(y/(self.camPosScene.height()/2/(NUM_STAGES+1))),-NUM_STAGES),NUM_STAGES)
         log.debug("Cam move: %d %d", x,y)
